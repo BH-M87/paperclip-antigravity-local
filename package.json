@@ -1,0 +1,12 @@
+{
+  "name": "paperclip-antigravity-local",
+  "version": "0.1.2",
+  "private": true,
+  "type": "module",
+  "description": "Local-only Paperclip adapter for the signed-in Antigravity CLI",
+  "engines": { "node": ">=24.11" },
+  "exports": { ".": "./index.js", "./ui-parser": "./ui-parser.js" },
+  "paperclip": { "adapterUiParser": "1.0.0" },
+  "peerDependencies": { "@paperclipai/adapter-utils": "2026.1207.0" },
+  "scripts": { "test": "node --test tests/*.test.js" }
+}

@@ -1,0 +1,14 @@
+node_modules/
+*.log
+.env
+.env.*
+.paperclip/
+backups/
+*.local.md
+/rollback.js
+*.local.json
+*.pem
+*.key
+*.sqlite*
+*.db
+.DS_Store
