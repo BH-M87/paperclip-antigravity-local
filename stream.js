@@ -89,6 +89,7 @@ export class Turn {
   }
 
   usage(totals) {
+    if (this.ctx.config.assignedMcp) return totals ?? undefined;
     if (totals && !this.previous) return totals;
     if (totals && this.previous?.totals && metrics.every(key => totals[key] >= this.previous.totals[key])) {
       return Object.fromEntries(metrics.map(key => [key, totals[key] - this.previous.totals[key]]));

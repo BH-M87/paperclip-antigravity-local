@@ -37,7 +37,7 @@ test('registered adapter advertises model, effort and session capabilities', asy
   const checked = await adapter.testEnvironment(context());
   assert.equal(checked.status,'pass',JSON.stringify(checked));
   const schema = await adapter.getConfigSchema();
-  assert.deepEqual(schema.fields.map(field=>field.key), ['model','modelReasoningEffort','cwd','timeoutSec','graceSec']);
+  assert.deepEqual(schema.fields.map(field=>field.key), ['model','modelReasoningEffort','cwd','timeoutSec','graceSec','assignedMcp']);
   assert.deepEqual(await adapter.listModels(),[{id:'gemini-4-carbon',label:'Gemini 4 Carbon'}]);
 });
 

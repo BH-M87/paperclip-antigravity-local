@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { runningProcesses, signalRunningProcess } from '@paperclipai/adapter-utils/server-utils';
 
-export async function runTurn(ctx, args, cwd, env, prompt, turn) {
+export async function runTurn(ctx, args, cwd, env, prompt, turn, protocol = null) {
   const { runId, signal, config } = ctx;
   if (runningProcesses.has(runId)) throw new Error('Run is already active.');
   const timeout = Number(config.timeoutSec ?? 600);
@@ -36,7 +36,10 @@ export async function runTurn(ctx, args, cwd, env, prompt, turn) {
     if (child.pid) {
       await ctx.onSpawn?.({ pid: child.pid, processGroupId: child.pid, startedAt: new Date().toISOString() });
       if (signal?.aborted) abort();
-      if (!stopped) child.stdin.end(prompt);
+      if (!stopped) {
+        if (protocol) protocol.start(child.stdin);
+        else child.stdin.end(prompt);
+      }
     }
     let pending = '';
     for await (const chunk of child.stdout) {
@@ -44,9 +47,12 @@ export async function runTurn(ctx, args, cwd, env, prompt, turn) {
       if (pending.length > 4 * 1024 * 1024) throw new Error('Stream record too large.');
       const lines = pending.split('\n');
       pending = lines.pop();
-      for (const line of lines) await turn.accept(line);
+      for (const line of lines) {
+        if (stopped) break;
+        await (protocol || turn).accept(line, child.stdin);
+      }
     }
-    if (pending) await turn.accept(pending);
+    if (pending && !stopped) await (protocol || turn).accept(pending, child.stdin);
   } catch {
     invalid = true;
     stop('protocol');

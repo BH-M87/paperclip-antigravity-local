@@ -3,8 +3,11 @@ import path from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { catalog, getConfigSchema, inspectCli, listModels, selectModel, type } from './models.js';
 import { composePrompt, executionEnv, scopeFor, sessionCodec, workDirectory } from './context.js';
-import { runTurn } from './run.js';
-import { Turn } from './stream.js';
+const revision = new URL(import.meta.url).search;
+const { runTurn } = await import('./run.js' + revision);
+const { Turn } = await import('./stream.js' + revision);
+const { assignedServer, acpTurn, finishAssignedAsk } = await import('./assigned-mcp.js' + revision);
+const { openGateway } = await import('./gateway.js' + revision);
 
 function assertLocal(ctx) {
   if ((ctx.executionTarget && ctx.executionTarget.kind !== 'local') || ctx.executionTransport?.remoteExecution) {
@@ -57,18 +60,21 @@ export async function testEnvironment(ctx) {
 
 export async function execute(ctx) {
   let invoked = false;
+  let relay;
   try {
     assertLocal(ctx);
     ctx.signal?.throwIfAborted();
     const cwd = await workDirectory(ctx.config, ctx.context.paperclipWorkspace);
     const model = selectModel(await catalog(), ctx.config);
-    const scope = scopeFor(ctx, cwd, model.id);
+    const gateway = assignedServer(ctx);
+    const scope = scopeFor(ctx, cwd, gateway ? model.id + ':' + gateway.connectionId : model.id);
     const candidate = sessionCodec.deserialize(ctx.runtime.sessionParams);
     const previous = scope && candidate?.scope === scope && candidate.cwd === cwd ? candidate : null;
     const prompt = await composePrompt(await instructionContext(ctx, cwd), cwd, Boolean(previous));
-    const args = ['--sandbox', '--disable-slash-commands', '--output-format', 'stream-json', '--model', model.id];
-    if (model.effort !== 'auto') args.push('--effort', model.effort);
-    if (previous) args.push('--conversation', previous.sessionId);
+    const args = gateway ? ['acp', '--sandbox', '--disable-telemetry'] :
+      ['--sandbox', '--disable-slash-commands', '--output-format', 'stream-json', '--model', model.id];
+    if (!gateway && model.effort !== 'auto') args.push('--effort', model.effort);
+    if (!gateway && previous) args.push('--conversation', previous.sessionId);
     const turn = new Turn(ctx, model, previous);
     await ctx.onMeta?.({ adapterType: type, command: 'agy', commandArgs: args, cwd,
       promptMetrics: { promptChars: prompt.length },
@@ -76,21 +82,37 @@ export async function execute(ctx) {
     await ctx.onRuntimeProgress?.({ phase: 'adapter_startup', message: 'Starting ' + model.id });
     if (ctx.runtime.sessionParams && !previous) await turn.status('Context changed. Starting a new conversation.');
     invoked = true;
-    const result = await runTurn(ctx, args, cwd, executionEnv(ctx, cwd), prompt, turn);
+    if (gateway) {
+      await turn.status('Discovering assigned Paperclip tools');
+      relay = await openGateway(gateway, ctx.signal, message => turn.status(message));
+      await turn.status('Assigned tool count · ' + relay.names.length);
+    }
+    const protocol = relay ? acpTurn({ server: relay, cwd, prompt, turn }) : null;
+    const result = await runTurn(ctx, args, cwd, executionEnv(ctx, cwd), prompt, turn, protocol);
     await ctx.onRuntimeProgress?.({ phase: 'finalize', message: 'Collecting Antigravity result' });
-    return await turn.finish(result, scope, cwd);
+    const report = await turn.finish(result, scope, cwd);
+    if (gateway) await finishAssignedAsk(ctx, gateway, turn, report);
+    return report;
   } catch (error) {
     const cancelled = ctx.signal?.aborted;
     return { exitCode: 1, signal: null, timedOut: false,
       errorCode: cancelled ? 'antigravity_cancelled' : invoked ? 'antigravity_runtime' : 'antigravity_setup',
       errorMessage: cancelled ? 'Cancelled.' : invoked ? 'Check the run before retrying; completion could not be confirmed.'
         : error.code ? 'Check the local working directory and agent instructions.' : error.message };
+  } finally {
+    relay?.close();
   }
 }
 
 export function createServerAdapter() {
   return {
-    type, execute, testEnvironment, sessionCodec, getConfigSchema,
+    type, execute, testEnvironment, sessionCodec,
+    async getConfigSchema() {
+      const schema = await getConfigSchema();
+      schema.fields.push({ key: 'assignedMcp', type: 'toggle', label: 'Use assigned Paperclip tools', default: false,
+        hint: 'Use sandboxed agy acp with a run-scoped, local Paperclip gateway. Requires assigned tools.' });
+      return schema;
+    },
     sessionManagement: getAdapterSessionManagement('gemini_local'),
     supportsInstructionsBundle: true, instructionsPathKey: 'instructionsFilePath',
     supportsLocalAgentJwt: true, supportsToolRefreshOnResume: true, runtimeToolDelivery: 'environment',

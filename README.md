@@ -65,6 +65,16 @@ Create or edit an agent and select `antigravity_local`. Choose a model family an
 
 This selects `gemini-4-carbon-high`. Unsupported combinations return an error rather than silently switching models. With **Auto**, the adapter prefers a variant without an effort suffix, then High, then the first listed variant in that family.
 
+## Assigned tools (optional)
+
+`assignedMcp` defaults to `false`. Enable **Use assigned Paperclip tools** only on an agent with tools assigned in Paperclip. Set the access and per-call approval policies in Paperclip first. Verify with a read-only query and inspect the run's tool decisions.
+
+With this option a sandboxed `agy acp` process starts for each run. A temporary loopback relay maps namespaced connection tools to CLI-compatible names. The relay uses the current assignment's bearer token in memory. It gives the CLI a separate temporary credential. Only a matching one-time ACP request for the current session, server, tool and arguments can reach Paperclip. Paperclip still decides whether to allow, deny or require human approval. The adapter never approves a pending Paperclip action.
+
+Tools run serially, with a limit of 32 distinct requests per run. Duplicate argument sets, ambiguous names, unsupported tools and other local permission prompts are rejected. A changed assignment starts a new conversation. The adapter refuses tool replay during disposition repair. If a result is uncertain, inspect the original task and its tool decisions before issuing another request.
+
+For a newly assigned, checked-out Ask, the adapter can save the answer and mark the task complete after successful tool calls and an explicit completion signal from the model. It rechecks the agent, company and current run before writing. Errors, unverified outcomes and pending approvals require review. Other task modes keep their existing lifecycle.
+
 ## Workspaces and sessions
 
 - **Use a project workspace for new tasks.** Set a local folder on the Paperclip project and assign the task to that project. For tasks without a project, Paperclip can provide a task or agent directory. Leave `Working directory (deprecated)` blank for new agents.
@@ -75,7 +85,7 @@ This selects `gemini-4-carbon-high`. Unsupported combinations return an error ra
 ## Permissions and limitations
 
 - The adapter uses the CLI's existing login without reading or copying Google login files. It does not accept Google API key overrides or managed AI connections. Agents running under the same OS account may share a login and quota. Separate workspaces and sessions do not isolate OS permissions.
-- The CLI runs with `--sandbox` and does not automatically approve tool requests. Operations that require interactive approval may fail. Check what actually happened before retrying an interrupted task.
+- The default CLI mode runs with `--sandbox` and leaves interactive permissions to the operator. The optional ACP mode only forwards assigned tool requests as described above.
 - Only local execution is supported. SSH, remote execution environments, persistent ACP sessions, and Google Drive authorization are not supported. Local execution still sends task context to the selected model. Review sensitive material before assigning a task.
 - The adapter shares Paperclip's prompt, workspace, process control, and session rotation utilities with [gemini-local](https://github.com/paperclipai/paperclip/tree/v2026.1207.0/packages/adapters/gemini-local). Model discovery, conversation arguments, and stream parsing are specific to `agy`.
 
@@ -88,4 +98,4 @@ Paperclip’s environment check verifies the CLI, model catalog, and any configu
 | `/api/adapters/antigravity_local/config-schema` | Agent configuration fields |
 | `/api/adapters/antigravity_local/ui-parser.js` | Run log parser for the UI |
 
-Before switching an existing agent, back up its configuration and instructions outside Git. After upgrading Paperclip, check the utility version and rerun the tests. Hot reload refreshes the entry point and UI parser only. If imported modules change, restart Paperclip when no tasks are running.
+After upgrading Paperclip, check the utility version and rerun the tests. Hot reload refreshes the entry point, UI parser, run loop, event stream and assigned tool modules. Restart Paperclip while idle for changes to other imported modules.
