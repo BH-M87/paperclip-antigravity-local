@@ -6,7 +6,7 @@ import { composePrompt, executionEnv, scopeFor, sessionCodec, workDirectory } fr
 const revision = new URL(import.meta.url).search;
 const { runTurn } = await import('./run.js' + revision);
 const { Turn } = await import('./stream.js' + revision);
-const { assignedServer, acpTurn, finishAssignedAsk } = await import('./assigned-mcp.js' + revision);
+const { assignedServer, acpTurn, finishAssignedTask } = await import('./assigned-mcp.js' + revision);
 const { openGateway } = await import('./gateway.js' + revision);
 
 function assertLocal(ctx) {
@@ -91,7 +91,7 @@ export async function execute(ctx) {
     const result = await runTurn(ctx, args, cwd, executionEnv(ctx, cwd), prompt, turn, protocol);
     await ctx.onRuntimeProgress?.({ phase: 'finalize', message: 'Collecting Antigravity result' });
     const report = await turn.finish(result, scope, cwd);
-    if (gateway) await finishAssignedAsk(ctx, gateway, turn, report);
+    if (gateway) await finishAssignedTask(ctx, gateway, turn, report);
     return report;
   } catch (error) {
     const cancelled = ctx.signal?.aborted;

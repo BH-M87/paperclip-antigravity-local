@@ -54,7 +54,7 @@ export async function openGateway(server, signal, status) {
     return reply.result;
   };
   const init = await upstream('initialize', { protocolVersion: '2025-03-26', capabilities: {},
-    clientInfo: { name: 'paperclip-antigravity-local', version: '0.2.0' } });
+    clientInfo: { name: 'paperclip-antigravity-local', version: '0.2.1' } });
   if (!init?.capabilities?.tools) throw new Error('Tool discovery unavailable.');
   await upstream('notifications/initialized', {});
   const catalog = aliases((await upstream('tools/list', {})).tools);
@@ -68,6 +68,9 @@ export async function openGateway(server, signal, status) {
   let blocked = false;
   let active = 0;
   let completed = 0;
+  let browserOnly = true;
+  let browserOpened = false;
+  let browserClosed = false;
   const authorize = (params, sessionId) => {
     const call = params?.toolCall;
     const raw = call?.rawInput;
@@ -98,6 +101,17 @@ export async function openGateway(server, signal, status) {
     const name = catalog.get(params.name).name;
     try {
       const result = await upstream('tools/call', { name, arguments: ticket[1].args });
+      if (params.name.startsWith('ego_')) {
+        let receipt = result.structuredContent?.structuredContent ?? result.structuredContent;
+        if (receipt == null) {
+          try { receipt = JSON.parse(result.content?.[0]?.text); } catch { receipt = null; }
+        }
+        if (receipt?.ok !== true || receipt.handedOff || result.isError) browserOnly = false;
+        if (params.name === 'ego_open') browserOpened = receipt?.ok === true;
+        browserClosed = params.name === 'ego_finish' && receipt?.closed === true;
+      } else {
+        browserOnly = false;
+      }
       if (result.isError) blocked = true;
       else completed++;
       await status('Paperclip tool · ' + params.name + (result.isError ? ' · stopped' : ' · completed'));
@@ -145,6 +159,7 @@ export async function openGateway(server, signal, status) {
   return {
     url: 'http://127.0.0.1:' + relay.address().port + '/mcp', token, names: [...catalog.keys()], authorize,
     get confirmed() { return !blocked && !active && completed > 0 && completed === used.length; },
+    get browserClosed() { return this.confirmed && browserOnly && browserOpened && browserClosed; },
     close() {
       blocked = true;
       controller.abort();

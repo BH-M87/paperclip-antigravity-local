@@ -73,7 +73,9 @@ With this option a sandboxed `agy acp` process starts for each run. A temporary 
 
 Tools run serially, with a limit of 32 distinct requests per run. Duplicate argument sets, ambiguous names, unsupported tools and other local permission prompts are rejected. A changed assignment starts a new conversation. The adapter refuses tool replay during disposition repair. If a result is uncertain, inspect the original task and its tool decisions before issuing another request.
 
-For a newly assigned, checked-out Ask, the adapter can save the answer and mark the task complete after successful tool calls and an explicit completion signal from the model. It rechecks the agent, company and current run before writing. Errors, unverified outcomes and pending approvals require review. Other task modes keep their existing lifecycle.
+For a newly assigned, checked-out Ask, the adapter can save the answer and mark the task complete after successful tool calls and an explicit completion signal from the model. It rechecks the agent, company and current run before writing.
+
+For a newly assigned Standard task created by a person and handled entirely by ego-lite, the model can submit its result to that person for review with a final `[[BROWSER_REVIEW]]` line. This requires successful tool receipts including opening the page and closing the space, unchanged task ownership, and no blocker, handoff, result schema or execution policy. The task moves to `in_review` with its creator as reviewer. Other task modes keep their existing lifecycle.
 
 ## Workspaces and sessions
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { openGateway } from '../gateway.js';
-import { assignedServer, finishAssignedAsk } from '../assigned-mcp.js';
+import { assignedServer, finishAssignedTask } from '../assigned-mcp.js';
 
 const sessionId = randomUUID();
 const args = { domain: 'fixture' };
@@ -14,7 +14,7 @@ function permission(changes = {}) {
       kind: 'execute', title: 'MCP Tool fixture_count', status: 'pending', ...changes } };
 }
 
-async function fixture(context, approval = false) {
+async function fixture(context, approval = false, browser = false) {
   const calls = [];
   const logs = [];
   const token = randomUUID();
@@ -28,11 +28,18 @@ async function fixture(context, approval = false) {
     if (method === 'initialize') reply.result = { capabilities: { tools: {} } };
     if (method === 'tools/list') reply.result = { tools: [
       { name: 'mcp.example-12345678:fixture-count', inputSchema: { type: 'object' } },
+      ...(browser ? ['ego-open','ego-finish','ego-snapshot'].map(name => ({
+        name: 'mcp.example-12345678:' + name, inputSchema: { type: 'object' },
+      })) : []),
       { name: 'paperclip_get_prompt', inputSchema: { type: 'object' } },
     ] };
     if (method === 'tools/call') {
       calls.push(params);
       if (approval) reply.error = { code: -32000, data: { reasonCode: 'approval_required' } };
+      else if (browser) {
+        const data = { ok: !params.arguments.fail, closed: params.name.endsWith('ego-finish') };
+        reply.result = { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: { structuredContent: data } };
+      }
       else reply.result = { content: [{ type: 'text', text: '42' }] };
     }
     response.writeHead(reply.error ? 409 : 200, { 'Content-Type': 'application/json' }).end(JSON.stringify(reply));
@@ -95,6 +102,49 @@ test('approval waits remain pending and cannot trigger another tool call', async
   assert.equal(calls.length, 1);
 });
 
+test('only a confirmed browser-only run with open and close receipts is reviewable', async context => {
+  for (const scenario of ['verified', 'missing-open', 'mixed', 'negative-receipt']) {
+    const { relay, post } = await fixture(context, false, true);
+    async function call(name, values = {}) {
+      const args = { ServerName: 'paperclip-assigned', ToolName: name, Arguments: values };
+      assert.equal(relay.authorize(permission({ rawInput: args, args, title: 'MCP Tool ' + name }), sessionId), 'one');
+      const response = await post('tools/call', { name, arguments: values });
+      assert.equal((await response.json()).result.isError, false);
+    }
+    if (scenario !== 'missing-open') await call('ego_open');
+    assert.equal(relay.browserClosed, false);
+    if (scenario === 'mixed') await call('fixture_count');
+    if (scenario === 'negative-receipt') await call('ego_snapshot', {fail: true});
+    await call('ego_finish');
+    assert.equal(relay.browserClosed, scenario === 'verified');
+  }
+});
+
+test('a checked-out Standard browser result can only be submitted for review', async context => {
+  const issueId = randomUUID(), runId = randomUUID();
+  const ctx = { runId, authToken: randomUUID(), agent: { id: 'agent', companyId: 'company' },
+    context: { issueId, paperclipIssue: { id: issueId, workMode: 'standard' }, paperclipHarnessCheckedOut: true,
+      wakeReason: 'issue_assigned' } };
+  const issue = { id: issueId, workMode: 'standard', assigneeAgentId: 'agent', companyId: 'company',
+    checkoutRunId: runId, executionRunId: runId, status: 'in_progress', executionPolicy: { stages: [] } };
+  const writes = [];
+  context.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (!options.method) return Response.json(issue);
+    writes.push(JSON.parse(options.body));
+    return Response.json({status:'in_review',assigneeUserId:'requester'});
+  });
+  const finish = browserReview => finishAssignedTask(ctx, { url: 'http://localhost:3100/mcp/gateways/test' },
+    { browserReview, status: async () => {} }, {exitCode:0, summary:'Checked'});
+  await finish(true);
+  issue.executionPolicy = null;
+  await finish(true);
+  issue.createdByUserId = 'requester';
+  await finish(false);
+  assert.equal(writes.length,0);
+  await finish(true);
+  assert.deepEqual(writes,[{ status:'in_review', comment:'Checked', assigneeAgentId:null, assigneeUserId:'requester' }]);
+});
+
 test('a disposition repair cannot replay tools and only an owned Ask can be completed', async context => {
   const issueId = randomUUID();
   const runId = randomUUID();
@@ -117,7 +167,7 @@ test('a disposition repair cannot replay tools and only an owned Ask can be comp
     }
     return Response.json(issue);
   });
-  const finish = completedAsk => finishAssignedAsk(ctx, { url: 'http://localhost:3100/mcp/gateways/test' },
+  const finish = completedAsk => finishAssignedTask(ctx, { url: 'http://localhost:3100/mcp/gateways/test' },
     { completedAsk, status: async () => {} }, { exitCode: 0, summary: '42' });
   await finish(false);
   await finish(true);
