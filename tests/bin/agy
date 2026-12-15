@@ -1,17 +1,65 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto';
+import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import manifest from '../../package.json' with { type: 'json' };
 
 const args = process.argv.slice(2);
 const option = key => args.includes(key) ? args[args.indexOf(key) + 1] : null;
+const emit = data => console.log(JSON.stringify(data));
+
+function probeSkills(prompt) {
+  const mount = option('--add-dir');
+  if (!prompt.includes('verify fixture mount')) return '';
+  if (!mount) {
+    if (prompt.includes('Assigned Paperclip Skills')) process.exit(9);
+    return '';
+  }
+  const skills = join(mount, '.agents/skills');
+  const dir = join(skills, 'probe');
+  const file = join(dir, 'SKILL.md');
+  const refs = join(dir, 'refs');
+  if (readdirSync(skills).join() !== 'probe' || !lstatSync(dir).isDirectory() || !lstatSync(file).isFile() ||
+      !lstatSync(refs).isDirectory() || !lstatSync(join(refs, 'note.txt')).isFile() ||
+      !readFileSync(file, 'utf8').includes('private skill body') || prompt.includes('private skill body') ||
+      !prompt.includes('Assigned Paperclip Skills') || !prompt.includes('fixture/team/probe') || !prompt.includes(file)) {
+    process.exit(9);
+  }
+  return 'MOUNTED ';
+}
+
 if (args[0] === '--version') {
   console.log('1.5.30');
 } else if (args[0] === 'models') {
   console.log('gemini-4-carbon-high\tGemini 4 Carbon (High)\ngemini-4-carbon-low\tGemini 4 Carbon (Low)');
+} else if (args[0] === 'acp') {
+  if (!args.includes('--sandbox') || !args.includes('--disable-telemetry')) process.exit(8);
+  const configOptions = [];
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { id, method, params } = JSON.parse(line);
+    let result;
+    if (method === 'initialize') {
+      if (params.clientInfo.version !== manifest.version) process.exit(8);
+      result = { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } } };
+    } else if (method === 'session/new' || method === 'session/resume') {
+      result = { sessionId: params.sessionId ?? randomUUID() };
+    } else if (method === 'session/set_config_option') {
+      configOptions.push({ id: params.configId, currentValue: params.value });
+      result = { configOptions };
+    } else if (method === 'session/prompt') {
+      const text = probeSkills(params.prompt[0].text) + 'ACP';
+      emit({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
+      result = { stopReason: 'end_turn' };
+    } else process.exit(8);
+    emit({ jsonrpc: '2.0', id, result });
+  }
 } else {
   const id = option('--conversation') || randomUUID();
   let prompt = '';
   for await (const chunk of process.stdin) prompt += chunk;
-  const emit = data => console.log(JSON.stringify(data));
+  const skills = probeSkills(prompt);
   if (process.env.GEMINI_API_KEY || process.env.UNRELATED_HOST_VARIABLE || args.includes('--continue') || args.includes('--dangerously-skip-permissions') ||
       !args.includes('--sandbox') || !args.includes('--disable-slash-commands') || option('--effort') !== 'high' ||
       args.some(value => value.includes('private task')) || !prompt.includes('private task')) process.exit(8);
@@ -25,7 +73,7 @@ if (args[0] === '--version') {
   emit({event:'step_update',step_update:step});
   if (prompt.includes('simulate partial')) process.exit(0);
   const resumed = option('--conversation');
-  const response = (prompt.includes('Employee instructions') ? 'ROLE ' : '') +
+  const response = skills + (prompt.includes('Employee instructions') ? 'ROLE ' : '') +
     (prompt.includes('Earlier checkpoint') ? 'FRESH ' : '') + process.env.PAPERCLIP_TASK_ID + ' ' + process.env.PAPERCLIP_API_KEY;
   const result = {status:'SUCCESS',response,conversation_id:id,
     usage:{input_tokens:resumed?13:10,output_tokens:resumed?7:5,cache_read_tokens:resumed?20:0}};

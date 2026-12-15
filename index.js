@@ -2,8 +2,9 @@ import { getAdapterSessionManagement } from '@paperclipai/adapter-utils/session-
 import path from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { catalog, getConfigSchema, inspectCli, listModels, selectModel, type } from './models.js';
-import { composePrompt, executionEnv, scopeFor, sessionCodec, workDirectory } from './context.js';
 const revision = new URL(import.meta.url).search;
+const { composePrompt, executionEnv, PromptLimitError, scopeFor, sessionCodec, workDirectory } = await import('./context.js' + revision);
+const { listSkills, syncSkills, materializeRuntimeSkills } = await import('./skills.js' + revision);
 const { runTurn } = await import('./run.js' + revision);
 const { Turn } = await import('./stream.js' + revision);
 const { assignedServer, acpTurn, finishAssignedTask } = await import('./assigned-mcp.js' + revision);
@@ -61,20 +62,25 @@ export async function testEnvironment(ctx) {
 export async function execute(ctx) {
   let invoked = false;
   let relay;
+  let skillMount;
   try {
     assertLocal(ctx);
     ctx.signal?.throwIfAborted();
     const cwd = await workDirectory(ctx.config, ctx.context.paperclipWorkspace);
     const model = selectModel(await catalog(), ctx.config);
     const gateway = assignedServer(ctx);
-    const scope = scopeFor(ctx, cwd, gateway ? model.id + ':' + gateway.connectionId : model.id);
+    skillMount = await materializeRuntimeSkills(ctx.config, {
+      agentConfig: ctx.agent.adapterConfig, skillTestKey: ctx.context.paperclipSkillTest?.skillKey, signal: ctx.signal,
+    });
+    const scope = scopeFor(ctx, cwd, gateway ? model.id + ':' + gateway.connectionId : model.id, skillMount?.digest || null);
     const candidate = sessionCodec.deserialize(ctx.runtime.sessionParams);
     const previous = scope && candidate?.scope === scope && candidate.cwd === cwd ? candidate : null;
-    const prompt = await composePrompt(await instructionContext(ctx, cwd), cwd, Boolean(previous));
+    const prompt = await composePrompt(await instructionContext(ctx, cwd), cwd, Boolean(previous), skillMount);
     const args = gateway ? ['acp', '--sandbox', '--disable-telemetry'] :
       ['--sandbox', '--disable-slash-commands', '--output-format', 'stream-json', '--model', model.id];
     if (!gateway && model.effort !== 'auto') args.push('--effort', model.effort);
     if (!gateway && previous) args.push('--conversation', previous.sessionId);
+    if (skillMount) args.push('--add-dir', skillMount.dir);
     const turn = new Turn(ctx, model, previous);
     await ctx.onMeta?.({ adapterType: type, command: 'agy', commandArgs: args, cwd,
       promptMetrics: { promptChars: prompt.length },
@@ -95,18 +101,20 @@ export async function execute(ctx) {
     return report;
   } catch (error) {
     const cancelled = ctx.signal?.aborted;
+    const runtimeError = invoked && !(error instanceof PromptLimitError);
     return { exitCode: 1, signal: null, timedOut: false,
-      errorCode: cancelled ? 'antigravity_cancelled' : invoked ? 'antigravity_runtime' : 'antigravity_setup',
-      errorMessage: cancelled ? 'Cancelled.' : invoked ? 'Check the run before retrying; completion could not be confirmed.'
-        : error.code ? 'Check the local working directory and agent instructions.' : error.message };
+      errorCode: cancelled ? 'antigravity_cancelled' : runtimeError ? 'antigravity_runtime' : 'antigravity_setup',
+      errorMessage: cancelled ? 'Cancelled.' : runtimeError ? 'Check the run before retrying; completion could not be confirmed.'
+        : error.code ? 'Check the local working directory, agent instructions and skills.' : error.message };
   } finally {
     relay?.close();
+    await skillMount?.cleanup().catch(() => {});
   }
 }
 
 export function createServerAdapter() {
   return {
-    type, execute, testEnvironment, sessionCodec,
+    type, execute, testEnvironment, sessionCodec, listSkills, syncSkills,
     async getConfigSchema() {
       const schema = await getConfigSchema();
       schema.fields.push({ key: 'assignedMcp', type: 'toggle', label: 'Use assigned Paperclip tools', default: false,
@@ -121,7 +129,8 @@ export function createServerAdapter() {
       'Antigravity Local · agy CLI (macOS local host only). Sign in with agy login on the host.',
       'Choose a model family and a supported modelReasoningEffort. Defaults: gemini-4-carbon / high.',
       'Use a dedicated absolute cwd. Project workspaces take precedence. Never configure a Google API key.',
-      'Session reuse is limited to the same company, employee, task, workspace, directory and model.',
+      'Select skills in Paperclip. Each CLI or ACP run gets a private copy via --add-dir. Host skills remain unchanged.',
+      'Session reuse is limited to the same company, employee, task, workspace, directory, model and skills.',
       'The environment check reads the model catalog without starting a billable turn.',
     ].join('\n'),
   };

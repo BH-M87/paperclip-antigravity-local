@@ -25,13 +25,14 @@ export async function workDirectory(config, workspace = {}) {
   return cwd;
 }
 
-export function scopeFor(ctx, cwd, model) {
+export function scopeFor(ctx, cwd, model, skillsDigest = null) {
   const { context, agent, runtime } = ctx;
   const workspace = context.paperclipWorkspace ?? {};
   const task = text(context.taskId) || text(context.issueId) || text(context.chatId);
   if ((!task && !runtime.taskKey) || !agent.companyId || !agent.id) return null;
   const scope = [agent.companyId, agent.id, runtime.taskKey || null, task, cwd, workspace.workspaceId,
-    workspace.repoRef, ctx.executionTarget?.environmentId, model];
+    workspace.repoRef, ctx.executionTarget?.environmentId, model, skillsDigest,
+    text(context.paperclipWake?.connectorSkillInstructions) || null];
   return createHash('sha256').update(JSON.stringify(scope)).digest('hex');
 }
 
@@ -74,7 +75,14 @@ export function executionEnv(ctx, cwd) {
   });
 }
 
-export async function composePrompt(ctx, cwd, resumedSession) {
+export class PromptLimitError extends Error {}
+
+export function checkedPrompt(prompt) {
+  if (Buffer.byteLength(prompt) > 512 * 1024) throw new PromptLimitError('Task context exceeds 512 KiB. Shorten the handoff and retry.');
+  return prompt;
+}
+
+export async function composePrompt(ctx, cwd, resumedSession, skillMount = null) {
   const { agent, context, config } = ctx;
   const entry = text(config.instructionsFilePath);
   let role = '';
@@ -88,7 +96,13 @@ export async function composePrompt(ctx, cwd, resumedSession) {
     role = await readFile(resolved, 'utf8');
   }
   await hydrateFreshSessionHandoff(ctx, { resumedSession });
-  const { taskContextNote, wakePrompt } = selectPaperclipPromptSections(context, { resumedSession });
+  const connector = text(context.paperclipWake?.connectorSkillInstructions);
+  // The shared wake renderer also includes connector instructions. Present them only once, with the index.
+  const sections = connector
+    ? { ...context, paperclipWake: { ...context.paperclipWake, connectorSkillInstructions: '' } }
+    : context;
+  const { taskContextNote, wakePrompt } = selectPaperclipPromptSections(sections, { resumedSession });
+  const skills = skillMount?.entries?.map(({ key, skillMdPath }) => '- ' + key + ' — ' + skillMdPath).join('\n');
   const task = text(context.taskId) || text(context.issueId) || text(ctx.runtime.taskKey);
   const identity = renderTemplate(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE, { agent });
   const body = joinPromptSections([
@@ -98,7 +112,7 @@ export async function composePrompt(ctx, cwd, resumedSession) {
     taskContextNote, context.paperclipSessionHandoffMarkdown, wakePrompt,
     !wakePrompt && !taskContextNote && (text(context.prompt) || text(context.message)),
     !taskContextNote && !wakePrompt && !context.prompt && !context.message && 'No task brief supplied. Report that you need an assignment; do not modify anything.',
+    (skills || connector) && '## Assigned Paperclip Skills', skills, connector,
   ]);
-  if (Buffer.byteLength(body) > 512 * 1024) throw new Error('Task context exceeds 512 KiB. Shorten the handoff and retry.');
-  return body + '\n';
+  return checkedPrompt(body + '\n');
 }

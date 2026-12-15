@@ -65,6 +65,16 @@ Create or edit an agent and select `antigravity_local`. Choose a model family an
 
 This selects `gemini-4-carbon-high`. Unsupported combinations return an error rather than silently switching models. With **Auto**, the adapter prefers a variant without an effort suffix, then High, then the first listed variant in that family.
 
+## Assigned skills
+
+Select skills in the agent’s **Skills** tab in Paperclip. Version `0.3.0` supports ephemeral delivery in both CLI and ACP mode. Skills under `~/.agents/skills` remain under your control and appear as read-only external entries. The adapter filters out Paperclip’s automatic `paperclip`, `complain`, and `suggestion-box` defaults unless explicitly assigned.
+
+For each run, the adapter copies assigned bundles into a private temporary directory and passes it to `agy` with `--add-dir`. The prompt lists the current `SKILL.md` paths and includes any connector instructions inline. No files are installed in your project or home directory. The temporary directory is removed when the run ends, including after failure or cancellation.
+
+Each bundle needs a regular `SKILL.md` and may contain up to 200 files totaling at most 16 MiB. The adapter resolves a linked source directory and copies internal links as real files. It skips broken links, cycles, links outside the resolved bundle, `.git`, `node_modules`, `.DS_Store`, and `__pycache__`.
+
+On upgrade from `0.2.1`, each existing task starts a fresh conversation on its next run. Later runs can resume across changing temporary paths. Adding, removing, upgrading, or editing a skill, or changing connector instructions, starts a fresh conversation.
+
 ## Assigned tools (optional)
 
 `assignedMcp` defaults to `false`. Enable **Use assigned Paperclip tools** only on an agent with tools assigned in Paperclip. Set the access and per-call approval policies in Paperclip first. Verify with a read-only query and inspect the run's tool decisions.
@@ -100,4 +110,4 @@ Paperclip’s environment check verifies the CLI, model catalog, and any configu
 | `/api/adapters/antigravity_local/config-schema` | Agent configuration fields |
 | `/api/adapters/antigravity_local/ui-parser.js` | Run log parser for the UI |
 
-After upgrading Paperclip, check the utility version and rerun the tests. Hot reload refreshes the entry point, UI parser, run loop, event stream and assigned tool modules. Restart Paperclip while idle for changes to other imported modules.
+After upgrading Paperclip, check the utility version and rerun the tests. Hot reload refreshes the entry point, UI parser, run loop, event stream, prompt and session logic, skills, and assigned tool modules. Restart Paperclip while idle for changes to other imported modules.
